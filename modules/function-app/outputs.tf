@@ -1,16 +1,58 @@
+# --------------------------------------------------
+# FUNCTION APP OUTPUTS
+# --------------------------------------------------
 
 output "id" {
-  value = azurerm_linux_function_app.function.id
+  description = "Function App resource ID"
+  value       = azurerm_function_app_flex_consumption.this.id
 }
 
 output "name" {
-  value = azurerm_linux_function_app.function.name
+  description = "Function App name"
+  value       = azurerm_function_app_flex_consumption.this.name
+}
+
+output "location" {
+  description = "Function App Azure region"
+  value       = azurerm_function_app_flex_consumption.this.location
+}
+
+output "resource_group_name" {
+  description = "Resource Group containing the Function App"
+  value       = azurerm_function_app_flex_consumption.this.resource_group_name
 }
 
 output "default_hostname" {
-  value = azurerm_linux_function_app.function.default_hostname
+  description = "Default hostname of the Function App"
+  value       = azurerm_function_app_flex_consumption.this.default_hostname
 }
 
-output "identity_principal_id" {
-  value = azurerm_linux_function_app.function.identity[0].principal_id
+output "identity" {
+  description = "Managed Identity details"
+  value       = azurerm_function_app_flex_consumption.this.identity
+}
+
+output "principal_id" {
+  description = "Principal ID of the system-assigned identity (null when not enabled)"
+  value       = try(azurerm_function_app_flex_consumption.this.identity[0].principal_id, null)
+}
+
+output "outbound_ip_addresses" {
+  description = "Outbound IP addresses of the Function App"
+  value       = azurerm_function_app_flex_consumption.this.outbound_ip_address_list
+}
+
+output "possible_outbound_ip_addresses" {
+  description = "Possible outbound IP addresses of the Function App"
+  value       = azurerm_function_app_flex_consumption.this.possible_outbound_ip_address_list
+}
+
+output "host_id" {
+  description = "Effective Functions host ID. Must be unique among apps sharing a storage account"
+  value       = local.effective_host_id
+}
+
+output "storage_account_name" {
+  description = "Storage Account used for host and deployment storage"
+  value       = local.storage_account_name
 }
