@@ -28,23 +28,78 @@ output "log_analytics_workspace_id" {
 
 
 # ==================================================
+# MANAGED IDENTITY OUTPUTS
+# ==================================================
+
+output "managed_identity_ids" {
+  description = "User-assigned managed identity resource IDs"
+  value       = { for key, identity in module.managed_identities : key => identity.id }
+}
+
+output "managed_identity_client_ids" {
+  description = "User-assigned managed identity client IDs"
+  value       = { for key, identity in module.managed_identities : key => identity.client_id }
+}
+
+
+# ==================================================
+# FUNCTION APP OUTPUTS
+# ==================================================
+
+output "function_app_storage_account_ids" {
+  description = "Function App storage account resource IDs"
+  value       = { for key, account in module.function_app_storage : key => account.id }
+}
+
+output "function_app_plan_ids" {
+  description = "Flex Consumption plan IDs keyed by Function App key"
+  value       = { for key, plan in module.function_app_plans : key => plan.id }
+}
+
+output "function_app_ids" {
+  description = "Function App resource IDs"
+  value       = { for key, app in module.function_apps : key => app.id }
+}
+
+output "function_app_hostnames" {
+  description = "Function App default hostnames (resolved privately through privatelink.azurewebsites.net)"
+  value       = { for key, app in module.function_apps : key => app.default_hostname }
+}
+
+output "function_app_host_ids" {
+  description = "Effective Functions host IDs. Unique per storage account"
+  value       = { for key, app in module.function_apps : key => app.host_id }
+
+  precondition {
+    condition = alltrue([
+      for storage_key in keys(var.function_app_storage_accounts) :
+      length(distinct([
+        for key, app in var.function_apps : module.function_apps[key].host_id
+        if app.storage_key == storage_key
+      ])) == length([for app in values(var.function_apps) : app if app.storage_key == storage_key])
+    ])
+    error_message = "Two Function Apps on the same storage account share a host ID (first 32 name characters). Set host_id on one of them."
+  }
+}
+
+
+# ==================================================
 # APP SERVICE OUTPUTS
 # ==================================================
 
 output "app_service_plan_ids" {
-  value = { for key, plan in module.app_service_plan : key => plan.id }
+  description = "App Service plan IDs"
+  value       = { for key, plan in module.app_service_plans : key => plan.id }
 }
 
 output "app_service_ids" {
-  value = { for key, app in module.app_service : key => app.id }
+  description = "App Service resource IDs"
+  value       = { for key, app in module.app_services : key => app.id }
 }
 
 output "app_service_hostnames" {
-  value = { for key, app in module.app_service : key => app.default_hostname }
-}
-
-output "app_service_principal_ids" {
-  value = { for key, app in module.app_service : key => app.principal_id }
+  description = "App Service default hostnames (resolved privately through privatelink.azurewebsites.net)"
+  value       = { for key, app in module.app_services : key => app.default_hostname }
 }
 
 
@@ -98,11 +153,21 @@ output "logic_app_principal_ids" {
 # ==================================================
 
 output "private_endpoint_ids" {
-  value = { for key, endpoint in module.private_endpoints : key => endpoint.id }
+  value = merge(
+    { for key, endpoint in module.private_endpoints : key => endpoint.id },
+    { for key, endpoint in module.function_app_private_endpoints : "fn-${key}" => endpoint.id },
+    { for key, endpoint in module.function_app_storage_private_endpoints : "fnst-${key}" => endpoint.id },
+    { for key, endpoint in module.app_service_private_endpoints : "app-${key}" => endpoint.id }
+  )
 }
 
 output "private_endpoint_ips" {
-  value = { for key, endpoint in module.private_endpoints : key => endpoint.private_ip_address }
+  value = merge(
+    { for key, endpoint in module.private_endpoints : key => endpoint.private_ip_address },
+    { for key, endpoint in module.function_app_private_endpoints : "fn-${key}" => endpoint.private_ip_address },
+    { for key, endpoint in module.function_app_storage_private_endpoints : "fnst-${key}" => endpoint.private_ip_address },
+    { for key, endpoint in module.app_service_private_endpoints : "app-${key}" => endpoint.private_ip_address }
+  )
 }
 
 

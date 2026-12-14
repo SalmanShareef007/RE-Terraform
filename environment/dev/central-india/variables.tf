@@ -52,6 +52,8 @@ variable "tags" {
 #   outbound - App Service VNet integration (delegated to Microsoft.Web/serverFarms)
 #   private  - Private Endpoints
 #   la       - Logic App Standard VNet integration (delegated to Microsoft.Web/serverFarms)
+# Function App (Flex Consumption) subnets are custom subnets with an explicit
+# Microsoft.App/environments delegation, referenced by subnet_key.
 # The role defaults to the key without the "snet-" prefix, so keys
 # snet-inbound / snet-outbound / snet-private / snet-la pick up their role
 # automatically. Any other key is a custom subnet unless role is set.
@@ -151,253 +153,178 @@ variable "log_analytics" {
 
 
 # ==================================================
-# APP SERVICE PLANS
+# USER-ASSIGNED MANAGED IDENTITIES
 # ==================================================
 
-variable "app_service_plans" {
-  description = "App Service plans keyed by plan identifier."
+variable "managed_identities" {
+  description = "User-assigned managed identities keyed by identifier."
+
+  type = map(object({
+    name = string
+  }))
+
+  default = {}
+}
+
+
+# ==================================================
+# FUNCTION APP STORAGE ACCOUNTS
+# ==================================================
+# Host (AzureWebJobsStorage) and deployment storage shared by a set of
+# Function Apps. One container per app is created automatically from the
+# Function Apps that reference the account through storage_key.
+
+variable "function_app_storage_accounts" {
+  description = "Function App storage accounts keyed by identifier."
 
   type = map(object({
     name                     = string
-    os_type                  = string
-    sku_name                 = string
-    worker_count             = optional(number, 1)
-    per_site_scaling_enabled = optional(bool, false)
-    zone_balancing_enabled   = optional(bool, false)
+    account_replication_type = optional(string, "LRS")
+    public_network_access    = optional(string, "Disabled")
+    lock_level               = optional(string)
 
-    autoscale = optional(object({
-      minimum_capacity        = number
-      default_capacity        = number
-      maximum_capacity        = number
-      cpu_scale_out_threshold = optional(number, 70)
-      cpu_scale_in_threshold  = optional(number, 30)
-      notification_emails     = optional(list(string), [])
-    }))
-  }))
+    # Keys in managed_identities granted the host-storage data roles
+    identity_keys = optional(list(string), [])
 
-  default = {}
-}
+    # One private endpoint per subresource; the DNS zone is found by privatelink.<subresource>.core.windows.net
+    private_endpoint_subresources = optional(list(string), ["blob", "queue", "table"])
 
-
-# ==================================================
-# APP SERVICES - INCREMENTAL GROUPS
-# ==================================================
-# One common configuration, one instance per suffix.
-# Generated key:  <group key>_<suffix>      e.g. app_01
-# Generated name: <name_prefix>-<suffix>    e.g. re-az-in-d-mdwapi-app-01
-# Private endpoint name: <private_endpoint.name_prefix>-<suffix>, default pe-<app name>
-
-variable "app_service_groups" {
-  description = "App Services generated from a shared configuration and a list of instance suffixes."
-
-  type = map(object({
-    name_prefix       = string
-    instance_suffixes = list(string)
-
-    os_type  = string
-    plan_key = string
-
-    # Inbound public access: true = public, false = private only,
-    # null = automatic (public only when no private endpoint is configured)
-    public_network_access_enabled = optional(bool)
-
-    # VNet integration defaults to the outbound subnet when it exists
-    vnet_integration_enabled = optional(bool, true)
-    subnet_key               = optional(string)
-    vnet_route_all_enabled   = optional(bool, true)
-
-    application_stack = optional(object({
-      docker_image_name   = optional(string)
-      docker_registry_url = optional(string)
-      dotnet_version      = optional(string)
-      java_version        = optional(string)
-      node_version        = optional(string)
-      php_version         = optional(string)
-      python_version      = optional(string)
-      go_version          = optional(string)
-      java_server         = optional(string)
-      java_server_version = optional(string)
-      current_stack       = optional(string)
-      python              = optional(bool)
-    }))
-
-    health_check_path        = optional(string)
-    app_settings             = optional(map(string), {})
-    sticky_app_setting_names = optional(list(string), [])
-
-    role_assignments = optional(map(object({
-      scope                = string
-      role_definition_name = optional(string)
-      role_definition_id   = optional(string)
-    })), {})
-
-    # {} enables a private endpoint with all defaults
-    private_endpoint = optional(object({
-      name_prefix          = optional(string)
-      subnet_key           = optional(string)
-      private_dns_zone_key = optional(string)
-    }))
+    diagnostics_enabled = optional(bool, true)
+    tags                = optional(map(string), {})
   }))
 
   default = {}
 
   validation {
-    condition = alltrue([
-      for group in values(var.app_service_groups) :
-      length(group.instance_suffixes) > 0 &&
-      length(distinct(group.instance_suffixes)) == length(group.instance_suffixes)
-    ])
-    error_message = "Each App Service group needs at least one instance suffix, and suffixes must be unique within the group."
-  }
-
-  validation {
-    condition = alltrue([
-      for group in values(var.app_service_groups) :
-      try(lower(group.os_type) == lower(var.app_service_plans[group.plan_key].os_type), false)
-    ])
-    error_message = "Each App Service group must reference an existing plan with the same operating system."
-  }
-
-  validation {
-    condition = alltrue([
-      for group in values(var.app_service_groups) :
-      (group.subnet_key == null || contains(keys(var.vnet.subnets), coalesce(group.subnet_key, "__none__"))) &&
-      (try(group.private_endpoint.subnet_key, null) == null || contains(keys(var.vnet.subnets), coalesce(try(group.private_endpoint.subnet_key, null), "__none__"))) &&
-      (try(group.private_endpoint.private_dns_zone_key, null) == null || contains(keys(var.private_dns_zones), coalesce(try(group.private_endpoint.private_dns_zone_key, null), "__none__")))
-    ])
-    error_message = "App Service group subnet_key and private endpoint keys must exist in vnet.subnets and private_dns_zones."
+    condition = alltrue(flatten([
+      for sa in values(var.function_app_storage_accounts) : [
+        for identity_key in sa.identity_keys : contains(keys(var.managed_identities), identity_key)
+      ]
+    ]))
+    error_message = "Function App storage identity_keys must exist in managed_identities."
   }
 }
 
 
 # ==================================================
-# APP SERVICES - MANUAL
+# FUNCTION APPS (Flex Consumption)
 # ==================================================
+# Names are built in the root from name_prefix and purpose:
+#   app re-az-in-d-<purpose>-fnapps[-NN], plan re-az-in-d-<purpose>-asp[-NN],
+#   container app-package-<purpose>[-NN], endpoint pe-<app name>
 
-variable "app_services" {
-  description = "Individually defined App Services keyed by identifier. Keys and names must not clash with generated group instances."
+variable "name_prefix" {
+  description = "Prefix for Function App, App Service and plan names, e.g. re-az-in-d"
+  type        = string
+}
+
+variable "function_apps" {
+  description = "Function Apps keyed by identifier."
 
   type = map(object({
-    name     = string
-    os_type  = string
-    plan_key = string
+    purpose       = string
+    sequence      = optional(string)
+    service_group = string
+    subnet_key    = string
+    storage_key   = optional(string, "shared")
+    identity_key  = optional(string, "middleware")
 
-    # Inbound public access: true = public, false = private only,
-    # null = automatic (public only when no private endpoint is configured)
-    public_network_access_enabled = optional(bool)
+    # Set for numbered copies whose first 32 name characters match another app on the same storage
+    host_id = optional(string)
 
-    vnet_integration_enabled = optional(bool, true)
-    subnet_key               = optional(string)
-    vnet_route_all_enabled   = optional(bool, true)
+    runtime_name           = optional(string, "python")
+    runtime_version        = optional(string, "3.13")
+    instance_memory_in_mb  = optional(number, 2048)
+    maximum_instance_count = optional(number, 100)
 
-    application_stack = optional(object({
-      docker_image_name   = optional(string)
-      docker_registry_url = optional(string)
-      dotnet_version      = optional(string)
-      java_version        = optional(string)
-      node_version        = optional(string)
-      php_version         = optional(string)
-      python_version      = optional(string)
-      go_version          = optional(string)
-      java_server         = optional(string)
-      java_server_version = optional(string)
-      current_stack       = optional(string)
-      python              = optional(bool)
-    }))
-
-    health_check_path        = optional(string)
-    app_settings             = optional(map(string), {})
-    sticky_app_setting_names = optional(list(string), [])
-
-    role_assignments = optional(map(object({
-      scope                = string
-      role_definition_name = optional(string)
-      role_definition_id   = optional(string)
-    })), {})
-
-    private_endpoint = optional(object({
-      name                 = optional(string)
-      subnet_key           = optional(string)
-      private_dns_zone_key = optional(string)
-    }))
+    application_insights_connection_string = optional(string)
+    app_settings                           = optional(map(string), {})
   }))
 
   default = {}
 
   validation {
     condition = alltrue([
-      for app in values(var.app_services) :
-      try(lower(app.os_type) == lower(var.app_service_plans[app.plan_key].os_type), false)
+      for app in values(var.function_apps) :
+      can(regex("^[a-z0-9]+$", app.purpose)) && (app.sequence == null || can(regex("^[0-9]{2}$", coalesce(app.sequence, "x"))))
     ])
-    error_message = "Each App Service must reference an existing plan with the same operating system."
+    error_message = "purpose must be lowercase letters and numbers, and sequence two digits such as 02."
   }
 
   validation {
     condition = alltrue([
-      for app in values(var.app_services) :
-      (app.subnet_key == null || contains(keys(var.vnet.subnets), coalesce(app.subnet_key, "__none__"))) &&
-      (try(app.private_endpoint.subnet_key, null) == null || contains(keys(var.vnet.subnets), coalesce(try(app.private_endpoint.subnet_key, null), "__none__"))) &&
-      (try(app.private_endpoint.private_dns_zone_key, null) == null || contains(keys(var.private_dns_zones), coalesce(try(app.private_endpoint.private_dns_zone_key, null), "__none__")))
+      for app in values(var.function_apps) :
+      contains(keys(var.vnet.subnets), app.subnet_key) &&
+      contains(keys(var.function_app_storage_accounts), app.storage_key) &&
+      contains(keys(var.managed_identities), app.identity_key)
     ])
-    error_message = "App Service subnet_key and private endpoint keys must exist in vnet.subnets and private_dns_zones."
-  }
-
-  # Manual and generated App Services share one module call, so keys and names must be unique across both
-  validation {
-    condition = length(setintersection(
-      toset(keys(var.app_services)),
-      toset(flatten([
-        for group_key, group in var.app_service_groups : [
-          for suffix in group.instance_suffixes : "${group_key}_${suffix}"
-        ]
-      ]))
-    )) == 0
-    error_message = "A manual App Service key clashes with a generated key (<group key>_<suffix>)."
+    error_message = "Function App subnet_key, storage_key and identity_key must exist in vnet.subnets, function_app_storage_accounts and managed_identities."
   }
 
   validation {
     condition = (
-      length(distinct(concat(
-        [for app in values(var.app_services) : lower(app.name)],
-        flatten([
-          for group in values(var.app_service_groups) : [
-            for suffix in group.instance_suffixes : lower("${group.name_prefix}-${suffix}")
-          ]
-        ])
-      ))) ==
-      length(var.app_services) + length(flatten([for group in values(var.app_service_groups) : group.instance_suffixes]))
+      length(distinct([for app in values(var.function_apps) : "${app.purpose}-${coalesce(app.sequence, "01")}"])) ==
+      length(var.function_apps)
     )
-    error_message = "App Service names must be unique across manual entries and generated group instances."
+    error_message = "Each purpose and sequence combination must be unique."
   }
 }
 
 
 # ==================================================
-# APP SERVICE SETTINGS
+# APP SERVICES
+# ==================================================
+# Names: plan <prefix>-<purpose>-asp, app <prefix>-<purpose>-app[-NN], endpoint pe-<app name>
+
+variable "app_service_plans" {
+  description = "App Service plans keyed by identifier."
+
+  type = map(object({
+    purpose      = string
+    os_type      = optional(string, "Linux")
+    sku_name     = optional(string, "B1")
+    worker_count = optional(number, 1)
+  }))
+
+  default = {}
+}
+
+variable "app_services" {
+  description = "App Services keyed by identifier. Inbound through a private endpoint, outbound through the outbound subnet."
+
+  type = map(object({
+    purpose  = string
+    sequence = optional(string)
+    plan_key = string
+
+    application_stack = optional(object({
+      dotnet_version = optional(string)
+      java_version   = optional(string)
+      node_version   = optional(string)
+      python_version = optional(string)
+    }))
+
+    health_check_path = optional(string)
+    app_settings      = optional(map(string), {})
+  }))
+
+  default = {}
+
+  validation {
+    condition     = alltrue([for app in values(var.app_services) : contains(keys(var.app_service_plans), app.plan_key)])
+    error_message = "Each App Service plan_key must exist in app_service_plans."
+  }
+}
+
+
+# ==================================================
+# TERRAFORM RUNNER ACCESS
 # ==================================================
 
-variable "app_service_settings" {
-  description = "Shared site and diagnostic settings for every App Service."
-
-  type = object({
-    always_on               = bool
-    minimum_tls_version     = string
-    ftps_state              = string
-    http2_enabled           = bool
-    diagnostic_setting_name = string
-    log_categories          = list(string)
-    metric_categories       = list(string)
-  })
-
-  default = {
-    always_on               = true
-    minimum_tls_version     = "1.2"
-    ftps_state              = "Disabled"
-    http2_enabled           = true
-    diagnostic_setting_name = "app-service-diagnostics"
-    log_categories          = ["AppServiceHTTPLogs", "AppServiceConsoleLogs", "AppServiceAppLogs"]
-    metric_categories       = ["AllMetrics"]
-  }
+variable "terraform_runner_ip_rules" {
+  description = "Public IPs or CIDRs of the machine or agent running Terraform. Added to the firewall of storage accounts that keep network_rules, because the Logic App module writes workflow files through the storage data plane. Empty when Terraform runs inside the VNet."
+  type        = list(string)
+  default     = []
 }
 
 
@@ -678,16 +605,6 @@ variable "enable_private_endpoints" {
 }
 
 variable "enable_log_analytics" {
-  type    = bool
-  default = true
-}
-
-variable "enable_app_service_plans" {
-  type    = bool
-  default = true
-}
-
-variable "enable_app_services" {
   type    = bool
   default = true
 }

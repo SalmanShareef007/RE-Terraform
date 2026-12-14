@@ -3,7 +3,7 @@ resource "azurerm_resource_group" "this" {
   name     = var.name
   location = var.location
 
-  tags = local.common_tags
+  tags = var.tags
 }
 
 resource "azurerm_management_lock" "this" {

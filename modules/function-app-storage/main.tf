@@ -1,23 +1,11 @@
-# ==================================================
-# FUNCTION APP STORAGE ACCOUNT
-# Host storage (AzureWebJobsStorage) and Flex Consumption deployment
-# packages for a group of Function Apps. One container per app.
-# ==================================================
-
 resource "azurerm_storage_account" "this" {
-  name                = var.name
-  resource_group_name = var.resource_group_name
-  location            = var.location
-
-  account_kind             = "StorageV2"
-  account_tier             = "Standard"
-  account_replication_type = var.account_replication_type
-  access_tier              = "Hot"
-
-  # ------------------------------------------------
-  # SECURITY
-  # ------------------------------------------------
-
+  name                              = var.name
+  resource_group_name               = var.resource_group_name
+  location                          = var.location
+  account_kind                      = "StorageV2"
+  account_tier                      = "Standard"
+  account_replication_type          = var.account_replication_type
+  access_tier                       = "Hot"
   https_traffic_only_enabled        = true
   min_tls_version                   = "TLS1_2"
   public_network_access             = var.public_network_access
@@ -29,10 +17,6 @@ resource "azurerm_storage_account" "this" {
   sftp_enabled                      = false
   infrastructure_encryption_enabled = var.infrastructure_encryption_enabled
 
-  # ------------------------------------------------
-  # NETWORK RULES
-  # ------------------------------------------------
-
   dynamic "network_rules" {
     for_each = var.network_rules == null ? [] : [var.network_rules]
 
@@ -43,10 +27,6 @@ resource "azurerm_storage_account" "this" {
       virtual_network_subnet_ids = network_rules.value.virtual_network_subnet_ids
     }
   }
-
-  # ------------------------------------------------
-  # BLOB DATA PROTECTION
-  # ------------------------------------------------
 
   blob_properties {
     dynamic "delete_retention_policy" {
@@ -66,14 +46,10 @@ resource "azurerm_storage_account" "this" {
     }
   }
 
-  tags = local.common_tags
+  tags = var.tags
 }
 
-
-# ==================================================
-# DEPLOYMENT CONTAINERS (one per Function App)
-# ==================================================
-
+# One deployment container per Function App
 resource "azurerm_storage_container" "this" {
   for_each = var.containers
 
@@ -82,24 +58,24 @@ resource "azurerm_storage_container" "this" {
   container_access_type = "private"
 }
 
-
-# ==================================================
-# DATA-PLANE RBAC FOR FUNCTION APP IDENTITIES
-# ==================================================
-
+# Data roles for the identities the Function Apps use, keyed "<principal key>|<role>"
 resource "azurerm_role_assignment" "this" {
-  for_each = local.role_assignments
+  for_each = merge([
+    for principal_key, principal in var.role_assignments : {
+      for role in principal.role_definition_names :
+      "${principal_key}|${role}" => {
+        principal_id         = principal.principal_id
+        principal_type       = principal.principal_type
+        role_definition_name = role
+      }
+    }
+  ]...)
 
   scope                = azurerm_storage_account.this.id
   role_definition_name = each.value.role_definition_name
   principal_id         = each.value.principal_id
   principal_type       = each.value.principal_type
 }
-
-
-# ==================================================
-# MANAGEMENT LOCK
-# ==================================================
 
 resource "azurerm_management_lock" "this" {
   count = var.lock_level != null ? 1 : 0
@@ -109,11 +85,6 @@ resource "azurerm_management_lock" "this" {
   lock_level = var.lock_level
   notes      = "Protects shared Function App host and deployment storage"
 }
-
-
-# ==================================================
-# DIAGNOSTIC SETTINGS
-# ==================================================
 
 resource "azurerm_monitor_diagnostic_setting" "account" {
   count = var.diagnostics_enabled ? 1 : 0
@@ -135,7 +106,7 @@ resource "azurerm_monitor_diagnostic_setting" "account" {
 }
 
 resource "azurerm_monitor_diagnostic_setting" "services" {
-  for_each = var.diagnostics_enabled ? toset(local.diagnostic_services) : toset([])
+  for_each = var.diagnostics_enabled ? toset(["blob", "queue", "table"]) : toset([])
 
   name                       = "diag-${var.name}-${each.key}"
   target_resource_id         = "${azurerm_storage_account.this.id}/${each.key}Services/default"

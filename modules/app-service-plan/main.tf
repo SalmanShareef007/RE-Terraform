@@ -7,7 +7,7 @@ resource "azurerm_service_plan" "this" {
   resource_group_name = var.resource_group_name
   location            = var.location
 
-  os_type  = local.os_type_name
+  os_type  = { linux = "Linux", windows = "Windows", windowscontainer = "WindowsContainer" }[lower(var.os_type)]
   sku_name = var.sku_name
 
   worker_count                 = var.worker_count
@@ -16,7 +16,7 @@ resource "azurerm_service_plan" "this" {
   per_site_scaling_enabled = var.per_site_scaling_enabled
   zone_balancing_enabled   = var.zone_balancing_enabled
 
-  tags = local.common_tags
+  tags = var.tags
 
   lifecycle {
     precondition {
@@ -25,7 +25,7 @@ resource "azurerm_service_plan" "this" {
     }
 
     precondition {
-      condition     = !startswith(var.sku_name, "WS") || local.os_type == "windows"
+      condition     = !startswith(var.sku_name, "WS") || lower(var.os_type) == "windows"
       error_message = "Workflow Standard (WS*) plans must use os_type windows."
     }
   }
@@ -104,5 +104,5 @@ resource "azurerm_monitor_autoscale_setting" "this" {
     }
   }
 
-  tags = local.common_tags
+  tags = var.tags
 }

@@ -4,7 +4,7 @@
 # ==================================================
 
 resource "azurerm_linux_web_app" "this" {
-  count = local.is_linux ? 1 : 0
+  count = lower(var.os_type) == "linux" ? 1 : 0
 
   name                = var.name
   resource_group_name = var.resource_group_name
@@ -17,16 +17,16 @@ resource "azurerm_linux_web_app" "this" {
   ftp_publish_basic_authentication_enabled       = var.ftp_publish_basic_authentication_enabled
   webdeploy_publish_basic_authentication_enabled = var.webdeploy_publish_basic_authentication_enabled
 
-  app_settings = local.final_app_settings
+  app_settings = merge(var.app_settings, var.application_insights_connection_string != null ? { APPLICATIONINSIGHTS_CONNECTION_STRING = var.application_insights_connection_string } : {})
 
   virtual_network_subnet_id = var.vnet_integration_subnet_id
 
   dynamic "identity" {
-    for_each = local.identity_enabled ? [1] : []
+    for_each = var.identity_type != "None" ? [1] : []
 
     content {
       type         = var.identity_type
-      identity_ids = local.has_user_assigned_identity ? var.user_assigned_identity_ids : null
+      identity_ids = contains([for value in split(",", var.identity_type) : trimspace(value)], "UserAssigned") ? var.user_assigned_identity_ids : null
     }
   }
 
@@ -82,7 +82,7 @@ resource "azurerm_linux_web_app" "this" {
     }
   }
 
-  tags = local.common_tags
+  tags = var.tags
 
   lifecycle {
     # Set by deployment pipelines, not Terraform
@@ -96,7 +96,7 @@ resource "azurerm_linux_web_app" "this" {
 # ==================================================
 
 resource "azurerm_windows_web_app" "this" {
-  count = local.is_windows ? 1 : 0
+  count = lower(var.os_type) == "windows" ? 1 : 0
 
   name                = var.name
   resource_group_name = var.resource_group_name
@@ -109,16 +109,16 @@ resource "azurerm_windows_web_app" "this" {
   ftp_publish_basic_authentication_enabled       = var.ftp_publish_basic_authentication_enabled
   webdeploy_publish_basic_authentication_enabled = var.webdeploy_publish_basic_authentication_enabled
 
-  app_settings = local.final_app_settings
+  app_settings = merge(var.app_settings, var.application_insights_connection_string != null ? { APPLICATIONINSIGHTS_CONNECTION_STRING = var.application_insights_connection_string } : {})
 
   virtual_network_subnet_id = var.vnet_integration_subnet_id
 
   dynamic "identity" {
-    for_each = local.identity_enabled ? [1] : []
+    for_each = var.identity_type != "None" ? [1] : []
 
     content {
       type         = var.identity_type
-      identity_ids = local.has_user_assigned_identity ? var.user_assigned_identity_ids : null
+      identity_ids = contains([for value in split(",", var.identity_type) : trimspace(value)], "UserAssigned") ? var.user_assigned_identity_ids : null
     }
   }
 
@@ -172,7 +172,7 @@ resource "azurerm_windows_web_app" "this" {
     }
   }
 
-  tags = local.common_tags
+  tags = var.tags
 
   lifecycle {
     # Set by deployment pipelines, not Terraform
@@ -186,12 +186,12 @@ resource "azurerm_windows_web_app" "this" {
 # ==================================================
 
 resource "azurerm_role_assignment" "this" {
-  for_each = local.has_system_assigned_identity ? var.role_assignments : {}
+  for_each = contains([for value in split(",", var.identity_type) : trimspace(value)], "SystemAssigned") ? var.role_assignments : {}
 
   scope                = each.value.scope
   role_definition_name = each.value.role_definition_name
   role_definition_id   = each.value.role_definition_id
-  principal_id         = local.principal_id
+  principal_id         = try(azurerm_linux_web_app.this[0].identity[0].principal_id, azurerm_windows_web_app.this[0].identity[0].principal_id, null)
   principal_type       = "ServicePrincipal"
 }
 
@@ -204,7 +204,7 @@ resource "azurerm_monitor_diagnostic_setting" "this" {
   count = var.diagnostics_enabled ? 1 : 0
 
   name                           = var.diagnostic_setting_name
-  target_resource_id             = local.web_app_id
+  target_resource_id             = try(azurerm_linux_web_app.this[0].id, azurerm_windows_web_app.this[0].id)
   log_analytics_workspace_id     = var.log_analytics_workspace_id
   log_analytics_destination_type = "Dedicated"
 

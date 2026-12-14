@@ -16,7 +16,7 @@ resource "azurerm_log_analytics_workspace" "this" {
   allow_resource_only_permissions = var.allow_resource_only_permissions
 
 
-  tags = local.common_tags
+  tags = var.tags
 }
 
 resource "azurerm_management_lock" "this" {

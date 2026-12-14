@@ -34,7 +34,7 @@ output "container_ids" {
 
 output "container_endpoints" {
   description = "Deployment container URLs keyed by container name. Pass to the function-app module's storage_container_endpoint"
-  value       = local.container_endpoints
+  value       = { for name in var.containers : name => "${azurerm_storage_account.this.primary_blob_endpoint}${name}" }
 }
 
 output "role_assignment_ids" {

@@ -4,7 +4,7 @@
 # ==================================================
 
 resource "azurerm_linux_web_app_slot" "this" {
-  count = local.is_linux ? 1 : 0
+  count = lower(var.os_type) == "linux" ? 1 : 0
 
   name           = var.name
   app_service_id = var.app_service_id
@@ -17,14 +17,14 @@ resource "azurerm_linux_web_app_slot" "this" {
 
   virtual_network_subnet_id = var.vnet_integration_subnet_id
 
-  app_settings = local.final_app_settings
+  app_settings = merge(var.app_settings, var.application_insights_connection_string != null ? { APPLICATIONINSIGHTS_CONNECTION_STRING = var.application_insights_connection_string } : {})
 
   dynamic "identity" {
-    for_each = local.identity_enabled ? [1] : []
+    for_each = var.identity_type != "None" ? [1] : []
 
     content {
       type         = var.identity_type
-      identity_ids = local.has_user_assigned_identity ? var.user_assigned_identity_ids : null
+      identity_ids = contains([for value in split(",", var.identity_type) : trimspace(value)], "UserAssigned") ? var.user_assigned_identity_ids : null
     }
   }
 
@@ -72,7 +72,7 @@ resource "azurerm_linux_web_app_slot" "this" {
     }
   }
 
-  tags = local.common_tags
+  tags = var.tags
 
   lifecycle {
     ignore_changes = [app_settings["WEBSITE_RUN_FROM_PACKAGE"]]
@@ -85,7 +85,7 @@ resource "azurerm_linux_web_app_slot" "this" {
 # ==================================================
 
 resource "azurerm_windows_web_app_slot" "this" {
-  count = local.is_windows ? 1 : 0
+  count = lower(var.os_type) == "windows" ? 1 : 0
 
   name           = var.name
   app_service_id = var.app_service_id
@@ -98,14 +98,14 @@ resource "azurerm_windows_web_app_slot" "this" {
 
   virtual_network_subnet_id = var.vnet_integration_subnet_id
 
-  app_settings = local.final_app_settings
+  app_settings = merge(var.app_settings, var.application_insights_connection_string != null ? { APPLICATIONINSIGHTS_CONNECTION_STRING = var.application_insights_connection_string } : {})
 
   dynamic "identity" {
-    for_each = local.identity_enabled ? [1] : []
+    for_each = var.identity_type != "None" ? [1] : []
 
     content {
       type         = var.identity_type
-      identity_ids = local.has_user_assigned_identity ? var.user_assigned_identity_ids : null
+      identity_ids = contains([for value in split(",", var.identity_type) : trimspace(value)], "UserAssigned") ? var.user_assigned_identity_ids : null
     }
   }
 
@@ -151,7 +151,7 @@ resource "azurerm_windows_web_app_slot" "this" {
     }
   }
 
-  tags = local.common_tags
+  tags = var.tags
 
   lifecycle {
     ignore_changes = [app_settings["WEBSITE_RUN_FROM_PACKAGE"]]
@@ -167,7 +167,7 @@ resource "azurerm_monitor_diagnostic_setting" "this" {
   count = var.diagnostics_enabled ? 1 : 0
 
   name                           = var.diagnostic_setting_name
-  target_resource_id             = local.slot_id
+  target_resource_id             = try(azurerm_linux_web_app_slot.this[0].id, azurerm_windows_web_app_slot.this[0].id)
   log_analytics_workspace_id     = var.log_analytics_workspace_id
   log_analytics_destination_type = "Dedicated"
 

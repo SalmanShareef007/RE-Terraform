@@ -5,7 +5,7 @@
 
 output "id" {
   description = "Resource ID of the deployment slot"
-  value       = local.slot_id
+  value       = try(azurerm_linux_web_app_slot.this[0].id, azurerm_windows_web_app_slot.this[0].id)
 }
 
 output "name" {
@@ -15,12 +15,12 @@ output "name" {
 
 output "default_hostname" {
   description = "Default hostname of the deployment slot"
-  value       = local.default_hostname
+  value       = try(azurerm_linux_web_app_slot.this[0].default_hostname, azurerm_windows_web_app_slot.this[0].default_hostname)
 }
 
 output "principal_id" {
   description = "Principal ID of the system-assigned identity (null when not enabled)"
-  value       = local.principal_id
+  value       = try(azurerm_linux_web_app_slot.this[0].identity[0].principal_id, azurerm_windows_web_app_slot.this[0].identity[0].principal_id, null)
 }
 
 output "identity" {

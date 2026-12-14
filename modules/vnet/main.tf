@@ -10,7 +10,7 @@ resource "azurerm_virtual_network" "this" {
   address_space       = var.address_space
   dns_servers         = length(var.dns_servers) > 0 ? var.dns_servers : null
 
-  tags = local.common_tags
+  tags = var.tags
 }
 
 
@@ -19,7 +19,7 @@ resource "azurerm_virtual_network" "this" {
 # ==================================================
 
 resource "azurerm_subnet" "this" {
-  for_each = local.subnet_configurations
+  for_each = var.subnets
 
   name                 = coalesce(each.value.name, each.key)
   resource_group_name  = var.resource_group_name
@@ -60,7 +60,7 @@ resource "azurerm_subnet" "this" {
 
 resource "azurerm_subnet_network_security_group_association" "this" {
   for_each = {
-    for key, subnet in local.subnet_configurations :
+    for key, subnet in var.subnets :
     key => subnet.network_security_group_id
     if subnet.network_security_group_id != null
   }
@@ -71,7 +71,7 @@ resource "azurerm_subnet_network_security_group_association" "this" {
 
 resource "azurerm_subnet_route_table_association" "this" {
   for_each = {
-    for key, subnet in local.subnet_configurations :
+    for key, subnet in var.subnets :
     key => subnet.route_table_id
     if subnet.route_table_id != null
   }

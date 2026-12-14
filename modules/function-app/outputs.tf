@@ -48,11 +48,11 @@ output "possible_outbound_ip_addresses" {
 }
 
 output "host_id" {
-  description = "Effective Functions host ID. Must be unique among apps sharing a storage account"
-  value       = local.effective_host_id
+  description = "Effective Functions host ID (first 32 name characters unless host_id is set). Must be unique per storage account"
+  value       = coalesce(var.host_id, replace(substr(lower(var.name), 0, 32), "/-+$/", ""))
 }
 
 output "storage_account_name" {
   description = "Storage Account used for host and deployment storage"
-  value       = local.storage_account_name
+  value       = regex("^https://([a-z0-9]{3,24})\\.", var.storage_container_endpoint)[0]
 }

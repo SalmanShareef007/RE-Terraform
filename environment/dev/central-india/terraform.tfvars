@@ -1,6 +1,6 @@
-# PUBLIC-ONLY TEST CONFIGURATION
-# No subnet integrations, Private Endpoints, or Private DNS zones are configured.
-# The VNet object remains empty because the current Terraform input schema requires it.
+# PRIVATE NETWORK CONFIGURATION
+# Function Apps, Logic Apps and storage are reached through private endpoints
+# in snet-private and integrate outbound through delegated subnets.
 
 
 # ==================================================
@@ -29,22 +29,71 @@ tags = {
 # VIRTUAL NETWORK
 # ==================================================
 
-# Networking disabled for this public-only test.
-# The VNet object remains because the current variables.tf requires it.
-# No subnets or VNet integrations are configured.
 vnet = {
-  name          = "vnet-royalenfield-dev-ci"
-  address_space = ["10.40.0.0/16"]
+  name = "vnet-royalenfield-dev-ci"
+  # Address plan from environment/dev/01-in-dev (10.210.16.0/20)
+  address_space = ["10.210.16.0/20"]
   dns_servers   = []
-  subnets       = {}
+
+  subnets = {
+    # Function Apps (non-bank): Logistics, Sales/CRM/DMS, HR/SAP, Data
+    snet-fnapps = {
+      name             = "re-az-in-d-fnapps-snet-01"
+      address_prefixes = ["10.210.25.0/25"]
+      delegation = {
+        name = "flex-consumption-delegation"
+        service_delegation = {
+          name    = "Microsoft.App/environments"
+          actions = ["Microsoft.Network/virtualNetworks/subnets/join/action"]
+        }
+      }
+    }
+
+    # Function Apps (bank & finance only)
+    snet-fnappsbank = {
+      name             = "re-az-in-d-fnappsbank-snet-01"
+      address_prefixes = ["10.210.26.0/25"]
+      delegation = {
+        name = "flex-consumption-delegation"
+        service_delegation = {
+          name    = "Microsoft.App/environments"
+          actions = ["Microsoft.Network/virtualNetworks/subnets/join/action"]
+        }
+      }
+    }
+
+    # Logic App Standard VNet integration (role la, Microsoft.Web/serverFarms delegation)
+    snet-la = {
+      name             = "re-az-in-d-lapps-snet-01"
+      address_prefixes = ["10.210.24.0/24"]
+    }
+
+    # App Service VNet integration (role outbound, Microsoft.Web/serverFarms delegation)
+    snet-outbound = {
+      name             = "re-az-in-d-appsvc-snet-01"
+      address_prefixes = ["10.210.27.0/26"]
+    }
+
+    # Private endpoints (role private)
+    snet-private = {
+      name             = "re-az-in-d-pe-snet-01"
+      address_prefixes = ["10.210.16.0/22"]
+    }
+  }
 }
 
 # ==================================================
 # PRIVATE DNS
+# Private endpoints find their zone by name
 # ==================================================
 
-# Private DNS disabled for this public-only test.
-private_dns_zones = {}
+private_dns_zones = {
+  sites = { zone_name = "privatelink.azurewebsites.net" }
+  blob  = { zone_name = "privatelink.blob.core.windows.net" }
+  file  = { zone_name = "privatelink.file.core.windows.net" }
+  queue = { zone_name = "privatelink.queue.core.windows.net" }
+  table = { zone_name = "privatelink.table.core.windows.net" }
+}
 
 
 # ==================================================
@@ -64,86 +113,140 @@ log_analytics = {
 
 
 # ==================================================
-# APP SERVICE PLANS
+# USER-ASSIGNED MANAGED IDENTITY
+# Shared by every Function App for host storage access
+# ==================================================
+
+managed_identities = {
+  middleware = {
+    name = "re-az-in-d-middleware-id-01"
+  }
+}
+
+
+# ==================================================
+# FUNCTION APP STORAGE
+# Host + deployment storage. One app-package-<app> container per Function App
+# is created automatically. Private endpoints: blob, queue, table.
+# ==================================================
+
+function_app_storage_accounts = {
+  shared = {
+    name                     = "reazindmdwfnst01"
+    account_replication_type = "LRS"
+    public_network_access    = "Disabled"
+    lock_level               = null
+
+    identity_keys = ["middleware"]
+
+    tags = {
+      Team = "Middleware"
+    }
+  }
+}
+
+
+# ==================================================
+# FUNCTION APPS (Flex Consumption FC1)
+# Source: inventory/RE Middleware__Infra Request_Function App.xlsx, sheet "Function Apps - DEV"
+# Names: <prefix>-<purpose>-fnapps[-NN], <prefix>-<purpose>-asp[-NN], app-package-<purpose>[-NN]
+# Defaults: python 3.13, 2048 MB, 100 instances, storage "shared", identity "middleware"
+# ==================================================
+
+name_prefix = "re-az-in-d"
+
+# One app per service group
+function_apps = {
+  hdfcdealerbalancecheck = {
+    purpose       = "hdfcdealerbalancecheck"
+    service_group = "Banking & finance"
+    subnet_key    = "snet-fnappsbank"
+  }
+
+  sapmaersksendrequest = {
+    purpose       = "sapmaersksendrequest"
+    service_group = "Logistics, transport & WMS"
+    subnet_key    = "snet-fnapps"
+  }
+
+  epcgetvindetails = {
+    purpose       = "epcgetvindetails"
+    service_group = "Sales, CRM, DMS & dealer"
+    subnet_key    = "snet-fnapps"
+  }
+
+  translator = {
+    purpose       = "translator"
+    service_group = "HR, PLM, SAP master & file conversion"
+    subnet_key    = "snet-fnapps"
+  }
+
+  blobparser = {
+    purpose       = "blobparser"
+    service_group = "Data, blob & bulk pipelines"
+    subnet_key    = "snet-fnapps"
+  }
+}
+
+
+# ==================================================
+# APP SERVICES
+# Names: re-az-in-d-mdwapi-asp, re-az-in-d-mdwapi-app-01 ... -05
 # ==================================================
 
 app_service_plans = {
-  linux = {
-    name                     = "re-az-in-d-mdwapi-asp"
-    os_type                  = "Linux"
-    sku_name                 = "B1"
-    worker_count             = 1
-    per_site_scaling_enabled = false
-    zone_balancing_enabled   = false
-    autoscale                = null
-  }
-}
-
-
-# ==================================================
-# APP SERVICES - INCREMENTAL GROUPS
-# Keys: <group>_<suffix> (app_01 ... app_05)
-# Names: <name_prefix>-<suffix> (re-az-in-d-mdwapi-app-01 ...)
-# Private endpoints: pe-<app name> in snet-private, zone found by name
-# ==================================================
-
-app_service_groups = {
-  app = {
-    name_prefix       = "re-az-in-d-mdwapi-app"
-    instance_suffixes = ["01", "02", "03", "04", "05"]
-
+  mdwapi = {
+    purpose  = "mdwapi"
     os_type  = "Linux"
-    plan_key = "linux"
-
-    # true = public, false = private only, null/omitted = automatic (private when private_endpoint is set)
-    public_network_access_enabled = false
-
-    application_stack = {
-      node_version = "20-lts"
-    }
-
-    vnet_route_all_enabled = false
-    health_check_path      = null
-
-    app_settings = {
-      WEBSITE_RUN_FROM_PACKAGE = "1"
-      APP_ENV                  = "dev"
-    }
-
-    sticky_app_setting_names = []
-    role_assignments         = {}
-
-    private_endpoint = {}
+    sku_name = "B1"
   }
 }
-
-
-# ==================================================
-# APP SERVICES - MANUAL (individual configurations)
-# Keys and names must not clash with generated instances.
-# ==================================================
 
 app_services = {
-  # reporting_api = {
-  #   name     = "re-az-in-d-reporting-app"
-  #   os_type  = "Linux"
-  #   plan_key = "linux"
-  #
-  #   public_network_access_enabled = true   # public; combine with private_endpoint for both
-  #
-  #   application_stack = {
-  #     python_version = "3.12"
-  #   }
-  #
-  #   health_check_path = "/health"
-  #   app_settings      = { APP_ENV = "dev" }
-  #
-  #   private_endpoint = {}   # or { name = "...", subnet_key = "...", private_dns_zone_key = "..." }
-  # }
+  mdwapi-01 = {
+    purpose           = "mdwapi"
+    sequence          = "01"
+    plan_key          = "mdwapi"
+    application_stack = { node_version = "22-lts" }
+    app_settings      = { WEBSITE_RUN_FROM_PACKAGE = "1", APP_ENV = "dev" }
+  }
+
+  mdwapi-02 = {
+    purpose           = "mdwapi"
+    sequence          = "02"
+    plan_key          = "mdwapi"
+    application_stack = { node_version = "22-lts" }
+    app_settings      = { WEBSITE_RUN_FROM_PACKAGE = "1", APP_ENV = "dev" }
+  }
+
+  mdwapi-03 = {
+    purpose           = "mdwapi"
+    sequence          = "03"
+    plan_key          = "mdwapi"
+    application_stack = { node_version = "22-lts" }
+    app_settings      = { WEBSITE_RUN_FROM_PACKAGE = "1", APP_ENV = "dev" }
+  }
+
+  mdwapi-04 = {
+    purpose           = "mdwapi"
+    sequence          = "04"
+    plan_key          = "mdwapi"
+    application_stack = { node_version = "22-lts" }
+    app_settings      = { WEBSITE_RUN_FROM_PACKAGE = "1", APP_ENV = "dev" }
+  }
+
+  mdwapi-05 = {
+    purpose           = "mdwapi"
+    sequence          = "05"
+    plan_key          = "mdwapi"
+    application_stack = { node_version = "22-lts" }
+    app_settings      = { WEBSITE_RUN_FROM_PACKAGE = "1", APP_ENV = "dev" }
+  }
 }
 
 
-# ==================================================# LOGIC APP WORKFLOW STANDARD PLAN
+# ==================================================
+# LOGIC APP WORKFLOW STANDARD PLAN
 # ==================================================
 
 logic_app_plans = {
@@ -212,14 +315,19 @@ logic_apps = {
     storage_authentication_type = "AccessKey"
     storage_account_key         = "banking"
 
-    vnet_route_all_enabled = false
+    # Outbound through snet-la; storage reached over its private endpoints
+    vnet_route_all_enabled     = true
+    vnet_content_share_enabled = true
 
-    public_network_access = "Enabled"
+    public_network_access = "Disabled"
     https_only            = true
 
     identity_type              = "SystemAssigned"
     user_assigned_identity_ids = []
     role_assignments           = {}
+
+    # Inbound through pe-<name> in snet-private
+    private_endpoint = {}
 
     diagnostics_enabled = true
 
@@ -248,14 +356,19 @@ logic_apps = {
     storage_authentication_type = "AccessKey"
     storage_account_key         = "data"
 
-    vnet_route_all_enabled = false
+    # Outbound through snet-la; storage reached over its private endpoints
+    vnet_route_all_enabled     = true
+    vnet_content_share_enabled = true
 
-    public_network_access = "Enabled"
+    public_network_access = "Disabled"
     https_only            = true
 
     identity_type              = "SystemAssigned"
     user_assigned_identity_ids = []
     role_assignments           = {}
+
+    # Inbound through pe-<name> in snet-private
+    private_endpoint = {}
 
     diagnostics_enabled = true
 
@@ -285,14 +398,19 @@ logic_apps = {
     storage_authentication_type = "AccessKey"
     storage_account_key         = "dsv"
 
-    vnet_route_all_enabled = false
+    # Outbound through snet-la; storage reached over its private endpoints
+    vnet_route_all_enabled     = true
+    vnet_content_share_enabled = true
 
-    public_network_access = "Enabled"
+    public_network_access = "Disabled"
     https_only            = true
 
     identity_type              = "SystemAssigned"
     user_assigned_identity_ids = []
     role_assignments           = {}
+
+    # Inbound through pe-<name> in snet-private
+    private_endpoint = {}
 
     diagnostics_enabled = true
 
@@ -316,14 +434,19 @@ logic_apps = {
     storage_authentication_type = "AccessKey"
     storage_account_key         = "hrsap"
 
-    vnet_route_all_enabled = false
+    # Outbound through snet-la; storage reached over its private endpoints
+    vnet_route_all_enabled     = true
+    vnet_content_share_enabled = true
 
-    public_network_access = "Enabled"
+    public_network_access = "Disabled"
     https_only            = true
 
     identity_type              = "SystemAssigned"
     user_assigned_identity_ids = []
     role_assignments           = {}
+
+    # Inbound through pe-<name> in snet-private
+    private_endpoint = {}
 
     diagnostics_enabled = true
 
@@ -351,14 +474,19 @@ logic_apps = {
     storage_authentication_type = "AccessKey"
     storage_account_key         = "itsm"
 
-    vnet_route_all_enabled = false
+    # Outbound through snet-la; storage reached over its private endpoints
+    vnet_route_all_enabled     = true
+    vnet_content_share_enabled = true
 
-    public_network_access = "Enabled"
+    public_network_access = "Disabled"
     https_only            = true
 
     identity_type              = "SystemAssigned"
     user_assigned_identity_ids = []
     role_assignments           = {}
+
+    # Inbound through pe-<name> in snet-private
+    private_endpoint = {}
 
     diagnostics_enabled = true
 
@@ -371,7 +499,7 @@ logic_apps = {
 
 # ==================================================
 # STORAGE ACCOUNTS
-# One dedicated account for each Logic App group
+# One dedicated account for each Logic App group (AccessKey storage)
 # ==================================================
 
 storage_accounts = {
@@ -396,8 +524,16 @@ storage_accounts = {
     local_user_enabled                = false
     lock_level                        = null
 
-    network_rules     = null
-    private_endpoints = {}
+    # No firewall: Terraform manages workflow files on the share directly.
+    # The Logic App reaches storage through the private endpoints below.
+    network_rules = null
+
+    private_endpoints = {
+      blob  = { subresource_name = "blob" }
+      file  = { subresource_name = "file" }
+      queue = { subresource_name = "queue" }
+      table = { subresource_name = "table" }
+    }
 
     blob_service_enabled    = true
     blob_containers         = {}
@@ -435,8 +571,16 @@ storage_accounts = {
     local_user_enabled                = false
     lock_level                        = null
 
-    network_rules     = null
-    private_endpoints = {}
+    # No firewall: Terraform manages workflow files on the share directly.
+    # The Logic App reaches storage through the private endpoints below.
+    network_rules = null
+
+    private_endpoints = {
+      blob  = { subresource_name = "blob" }
+      file  = { subresource_name = "file" }
+      queue = { subresource_name = "queue" }
+      table = { subresource_name = "table" }
+    }
 
     blob_service_enabled    = true
     blob_containers         = {}
@@ -474,8 +618,16 @@ storage_accounts = {
     local_user_enabled                = false
     lock_level                        = null
 
-    network_rules     = null
-    private_endpoints = {}
+    # No firewall: Terraform manages workflow files on the share directly.
+    # The Logic App reaches storage through the private endpoints below.
+    network_rules = null
+
+    private_endpoints = {
+      blob  = { subresource_name = "blob" }
+      file  = { subresource_name = "file" }
+      queue = { subresource_name = "queue" }
+      table = { subresource_name = "table" }
+    }
 
     blob_service_enabled    = true
     blob_containers         = {}
@@ -513,8 +665,16 @@ storage_accounts = {
     local_user_enabled                = false
     lock_level                        = null
 
-    network_rules     = null
-    private_endpoints = {}
+    # No firewall: Terraform manages workflow files on the share directly.
+    # The Logic App reaches storage through the private endpoints below.
+    network_rules = null
+
+    private_endpoints = {
+      blob  = { subresource_name = "blob" }
+      file  = { subresource_name = "file" }
+      queue = { subresource_name = "queue" }
+      table = { subresource_name = "table" }
+    }
 
     blob_service_enabled    = true
     blob_containers         = {}
@@ -552,8 +712,16 @@ storage_accounts = {
     local_user_enabled                = false
     lock_level                        = null
 
-    network_rules     = null
-    private_endpoints = {}
+    # No firewall: Terraform manages workflow files on the share directly.
+    # The Logic App reaches storage through the private endpoints below.
+    network_rules = null
+
+    private_endpoints = {
+      blob  = { subresource_name = "blob" }
+      file  = { subresource_name = "file" }
+      queue = { subresource_name = "queue" }
+      table = { subresource_name = "table" }
+    }
 
     blob_service_enabled    = true
     blob_containers         = {}
@@ -592,14 +760,11 @@ private_endpoints = {
 # MODULE ENABLE / DISABLE CONFIGURATION
 # --------------------------------------------------
 
-enable_networking        = false
-enable_private_dns       = false
-enable_private_endpoints = false
+enable_networking        = true
+enable_private_dns       = true
+enable_private_endpoints = true
 
 enable_log_analytics = true
-
-enable_app_service_plans = true
-enable_app_services      = true
 
 enable_logic_app_plans = true
 enable_logic_apps      = true

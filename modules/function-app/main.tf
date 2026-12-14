@@ -1,7 +1,3 @@
-# --------------------------------------------------
-# FUNCTION APP (FLEX CONSUMPTION)
-# --------------------------------------------------
-
 resource "azurerm_function_app_flex_consumption" "this" {
   name                = var.name
   resource_group_name = var.resource_group_name
@@ -9,13 +5,8 @@ resource "azurerm_function_app_flex_consumption" "this" {
   service_plan_id     = var.service_plan_id
   enabled             = var.enabled
 
-  # --------------------------------------------------
-  # RUNTIME AND SCALE
-  # --------------------------------------------------
-
-  runtime_name    = var.runtime_name
-  runtime_version = var.runtime_version
-
+  runtime_name           = var.runtime_name
+  runtime_version        = var.runtime_version
   instance_memory_in_mb  = var.instance_memory_in_mb
   maximum_instance_count = var.maximum_instance_count
   http_concurrency       = var.http_concurrency
@@ -29,47 +20,43 @@ resource "azurerm_function_app_flex_consumption" "this" {
     }
   }
 
-  # --------------------------------------------------
-  # HOST AND DEPLOYMENT STORAGE
-  # --------------------------------------------------
-
   storage_container_type            = "blobContainer"
   storage_container_endpoint        = var.storage_container_endpoint
   storage_authentication_type       = var.storage_authentication_type
-  storage_access_key                = local.storage_uses_connection_string ? var.storage_access_key : null
-  storage_user_assigned_identity_id = local.storage_uses_user_identity ? var.storage_user_assigned_identity_id : null
-
-  # --------------------------------------------------
-  # MANAGED IDENTITY
-  # --------------------------------------------------
+  storage_access_key                = var.storage_authentication_type == "StorageAccountConnectionString" ? var.storage_access_key : null
+  storage_user_assigned_identity_id = var.storage_authentication_type == "UserAssignedIdentity" ? var.storage_user_assigned_identity_id : null
 
   dynamic "identity" {
-    for_each = local.identity_enabled ? [1] : []
+    for_each = var.identity_type != "None" ? [1] : []
 
     content {
       type         = var.identity_type
-      identity_ids = local.has_user_assigned_identity ? var.user_assigned_identity_ids : null
+      identity_ids = contains([for value in split(",", var.identity_type) : trimspace(value)], "UserAssigned") ? var.user_assigned_identity_ids : null
     }
   }
 
-  # --------------------------------------------------
-  # NETWORKING AND SECURITY
-  # --------------------------------------------------
-
-  virtual_network_subnet_id     = var.vnet_integration_subnet_id
-  public_network_access_enabled = var.public_network_access_enabled
-  https_only                    = var.https_only
-
+  virtual_network_subnet_id                      = var.vnet_integration_subnet_id
+  public_network_access_enabled                  = var.public_network_access_enabled
+  https_only                                     = var.https_only
   webdeploy_publish_basic_authentication_enabled = var.webdeploy_publish_basic_authentication_enabled
+  client_certificate_enabled                     = var.client_certificate_enabled
+  client_certificate_mode                        = var.client_certificate_mode
 
-  client_certificate_enabled = var.client_certificate_enabled
-  client_certificate_mode    = var.client_certificate_mode
-
-  # --------------------------------------------------
-  # APPLICATION SETTINGS
-  # --------------------------------------------------
-
-  app_settings = local.final_app_settings
+  # The provider does not set identity-based host storage settings for Flex apps
+  app_settings = merge(
+    var.app_settings,
+    var.storage_authentication_type == "StorageAccountConnectionString" ? {} : {
+      AzureWebJobsStorage__accountName = regex("^https://([a-z0-9]{3,24})\\.", var.storage_container_endpoint)[0]
+      AzureWebJobsStorage__credential  = "managedidentity"
+    },
+    var.storage_authentication_type == "UserAssignedIdentity" ? {
+      AzureWebJobsStorage__clientId = var.user_assigned_identity_client_id
+    } : {},
+    var.application_insights_entra_auth_enabled ? {
+      APPLICATIONINSIGHTS_AUTHENTICATION_STRING = var.user_assigned_identity_client_id != null ? "ClientId=${var.user_assigned_identity_client_id};Authorization=AAD" : "Authorization=AAD"
+    } : {},
+    var.host_id != null ? { AzureFunctionsWebHost__hostid = var.host_id } : {}
+  )
 
   dynamic "connection_string" {
     for_each = var.connection_strings
@@ -83,16 +70,13 @@ resource "azurerm_function_app_flex_consumption" "this" {
 
   site_config {
     application_insights_connection_string = var.application_insights_connection_string
-
-    minimum_tls_version     = var.minimum_tls_version
-    scm_minimum_tls_version = var.minimum_tls_version
-    http2_enabled           = var.http2_enabled
-
-    health_check_path                 = var.health_check_path
-    health_check_eviction_time_in_min = var.health_check_path != null ? var.health_check_eviction_time_in_min : null
-
-    ip_restriction_default_action = var.ip_restriction_default_action
-    scm_use_main_ip_restriction   = true
+    minimum_tls_version                    = var.minimum_tls_version
+    scm_minimum_tls_version                = var.minimum_tls_version
+    http2_enabled                          = var.http2_enabled
+    health_check_path                      = var.health_check_path
+    health_check_eviction_time_in_min      = var.health_check_path != null ? var.health_check_eviction_time_in_min : null
+    ip_restriction_default_action          = var.ip_restriction_default_action
+    scm_use_main_ip_restriction            = true
 
     dynamic "ip_restriction" {
       for_each = var.ip_restrictions
@@ -118,29 +102,25 @@ resource "azurerm_function_app_flex_consumption" "this" {
     }
   }
 
-  tags = local.common_tags
+  tags = var.tags
 
   lifecycle {
     precondition {
-      condition     = !local.storage_uses_connection_string || var.storage_access_key != null
+      condition     = var.storage_authentication_type != "StorageAccountConnectionString" || var.storage_access_key != null
       error_message = "storage_access_key is required when storage_authentication_type is StorageAccountConnectionString."
     }
 
     precondition {
-      condition = (
-        !local.storage_uses_user_identity ||
-        (
-          var.storage_user_assigned_identity_id != null &&
-          var.user_assigned_identity_client_id != null &&
-          local.has_user_assigned_identity &&
-          contains([for id in var.user_assigned_identity_ids : lower(id)], lower(coalesce(var.storage_user_assigned_identity_id, "x")))
-        )
+      condition = var.storage_authentication_type != "UserAssignedIdentity" || (
+        var.storage_user_assigned_identity_id != null &&
+        var.user_assigned_identity_client_id != null &&
+        contains([for id in var.user_assigned_identity_ids : lower(id)], lower(coalesce(var.storage_user_assigned_identity_id, "x")))
       )
-      error_message = "UserAssignedIdentity storage requires storage_user_assigned_identity_id and user_assigned_identity_client_id, and the identity must be attached through identity_type and user_assigned_identity_ids."
+      error_message = "UserAssignedIdentity storage needs storage_user_assigned_identity_id and user_assigned_identity_client_id, and the identity must be in user_assigned_identity_ids."
     }
 
     precondition {
-      condition     = var.storage_authentication_type != "SystemAssignedIdentity" || local.has_system_assigned_identity
+      condition     = var.storage_authentication_type != "SystemAssignedIdentity" || contains([for value in split(",", var.identity_type) : trimspace(value)], "SystemAssigned")
       error_message = "SystemAssignedIdentity storage requires identity_type to include SystemAssigned."
     }
 
@@ -151,20 +131,10 @@ resource "azurerm_function_app_flex_consumption" "this" {
   }
 }
 
-
-# --------------------------------------------------
-# REMOVE PROVIDER-INJECTED STORAGE SETTINGS (identity storage only)
-# azurerm writes AzureWebJobsStorage (with an empty AccountKey) on every create
-# and update of a Flex app, even for identity-based storage
-# (hashicorp/terraform-provider-azurerm#29149, #29693, #33211). That value
-# overrides the AzureWebJobsStorage__* identity settings and breaks the host
-# and trigger scaling. The provider hides the key on read, so this step runs
-# after every change to the Function App and the plan stays clean.
-# Requires the Azure CLI on the Terraform runner.
-# --------------------------------------------------
-
+# azurerm re-adds AzureWebJobsStorage with an empty key on every change, which
+# breaks identity-based storage (provider issues #29149, #33211). Needs Azure CLI.
 resource "terraform_data" "remove_injected_storage_settings" {
-  count = local.injected_storage_cleanup_enabled ? 1 : 0
+  count = var.storage_authentication_type != "StorageAccountConnectionString" && var.remove_injected_storage_settings ? 1 : 0
 
   input = azurerm_function_app_flex_consumption.this.id
 
@@ -177,13 +147,8 @@ resource "terraform_data" "remove_injected_storage_settings" {
   }
 }
 
-
-# --------------------------------------------------
-# MANAGED IDENTITY - RBAC ROLE ASSIGNMENTS
-# --------------------------------------------------
-
 resource "azurerm_role_assignment" "this" {
-  for_each = local.has_system_assigned_identity ? var.role_assignments : {}
+  for_each = contains([for value in split(",", var.identity_type) : trimspace(value)], "SystemAssigned") ? var.role_assignments : {}
 
   scope                = each.value.scope
   role_definition_name = each.value.role_definition_name
@@ -191,11 +156,6 @@ resource "azurerm_role_assignment" "this" {
   principal_id         = azurerm_function_app_flex_consumption.this.identity[0].principal_id
   principal_type       = "ServicePrincipal"
 }
-
-
-# --------------------------------------------------
-# DIAGNOSTIC SETTINGS
-# --------------------------------------------------
 
 resource "azurerm_monitor_diagnostic_setting" "this" {
   count = var.diagnostics_enabled ? 1 : 0

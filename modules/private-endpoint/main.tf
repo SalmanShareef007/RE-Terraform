@@ -48,15 +48,15 @@ resource "azurerm_private_endpoint" "this" {
   # ------------------------------------------------
 
   dynamic "private_dns_zone_group" {
-    for_each = local.dns_integration_enabled ? [1] : []
+    for_each = length(var.private_dns_zone_ids) > 0 ? [1] : []
 
     content {
       name                 = "default"
-      private_dns_zone_ids = local.private_dns_zone_ids
+      private_dns_zone_ids = distinct(var.private_dns_zone_ids)
     }
   }
 
-  tags = local.common_tags
+  tags = var.tags
 }
 
 # ==================================================

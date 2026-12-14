@@ -79,15 +79,19 @@ resource "azurerm_storage_account" "this" {
   # ------------------------------------------------
 
   dynamic "blob_properties" {
-    for_each = local.create_blob_service ? [1] : []
+    for_each = (
+      var.blob_service_enabled || length(var.blob_containers) > 0 || var.blob_versioning_enabled ||
+      var.blob_change_feed_enabled || var.blob_last_access_time_enabled ||
+      var.blob_delete_retention_days != null || var.container_delete_retention_days != null
+    ) ? [1] : []
 
     content {
-      versioning_enabled       = local.blob_versioning_enabled
+      versioning_enabled       = var.blob_versioning_enabled
       change_feed_enabled      = var.blob_change_feed_enabled
       last_access_time_enabled = var.blob_last_access_time_enabled
 
       dynamic "delete_retention_policy" {
-        for_each = local.blob_soft_delete_enabled ? [
+        for_each = var.blob_delete_retention_days != null ? [
           var.blob_delete_retention_days
         ] : []
 
@@ -97,7 +101,7 @@ resource "azurerm_storage_account" "this" {
       }
 
       dynamic "container_delete_retention_policy" {
-        for_each = local.container_soft_delete_enabled ? [
+        for_each = var.container_delete_retention_days != null ? [
           var.container_delete_retention_days
         ] : []
 
@@ -125,7 +129,7 @@ resource "azurerm_storage_account" "this" {
   # TAGS
   # ------------------------------------------------
 
-  tags = local.common_tags
+  tags = var.tags
 
   # ------------------------------------------------
   # CONFIGURATION VALIDATION
@@ -223,7 +227,11 @@ resource "azurerm_storage_account" "this" {
     # Blob service compatibility
     precondition {
       condition = (
-        !local.create_blob_service ||
+        !(
+          var.blob_service_enabled || length(var.blob_containers) > 0 || var.blob_versioning_enabled ||
+          var.blob_change_feed_enabled || var.blob_last_access_time_enabled ||
+          var.blob_delete_retention_days != null || var.container_delete_retention_days != null
+        ) ||
         contains(
           ["StorageV2", "BlobStorage", "BlockBlobStorage"],
           var.account_kind
@@ -458,7 +466,16 @@ resource "azurerm_monitor_diagnostic_setting" "account" {
 }
 
 resource "azurerm_monitor_diagnostic_setting" "services" {
-  for_each = var.diagnostics_enabled ? toset(local.diagnostic_services) : toset([])
+  for_each = var.diagnostics_enabled ? toset(compact([
+    (
+      var.blob_service_enabled || length(var.blob_containers) > 0 || var.blob_versioning_enabled ||
+      var.blob_change_feed_enabled || var.blob_last_access_time_enabled ||
+      var.blob_delete_retention_days != null || var.container_delete_retention_days != null
+    ) ? "blob" : "",
+    length(var.file_shares) > 0 || var.large_file_share_enabled ? "file" : "",
+    length(var.queues) > 0 ? "queue" : "",
+    length(var.tables) > 0 ? "table" : "",
+  ])) : toset([])
 
   name                       = "diag-${var.name}-${each.key}"
   target_resource_id         = "${azurerm_storage_account.this.id}/${each.key}Services/default"

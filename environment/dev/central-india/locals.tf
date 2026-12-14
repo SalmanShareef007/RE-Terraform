@@ -84,73 +84,14 @@ locals {
 
 
   # ==================================================
-  # APP SERVICES (incremental groups + manual entries)
-  # ==================================================
-
-  generated_app_services = merge({}, [
-    for group_key, group in var.app_service_groups : {
-      for suffix in group.instance_suffixes :
-      "${group_key}_${suffix}" => {
-        name                          = "${group.name_prefix}-${suffix}"
-        os_type                       = group.os_type
-        plan_key                      = group.plan_key
-        public_network_access_enabled = group.public_network_access_enabled
-        vnet_integration_enabled      = group.vnet_integration_enabled
-        subnet_key                    = group.subnet_key
-        vnet_route_all_enabled        = group.vnet_route_all_enabled
-        application_stack             = group.application_stack
-        health_check_path             = group.health_check_path
-        app_settings                  = group.app_settings
-        sticky_app_setting_names      = group.sticky_app_setting_names
-        role_assignments              = group.role_assignments
-
-        private_endpoint = group.private_endpoint == null ? null : {
-          name                 = group.private_endpoint.name_prefix == null ? null : "${group.private_endpoint.name_prefix}-${suffix}"
-          subnet_key           = group.private_endpoint.subnet_key
-          private_dns_zone_key = group.private_endpoint.private_dns_zone_key
-        }
-      }
-    }
-  ]...)
-
-  # Duplicate keys and names are rejected by the app_services variable validation
-  app_services = {
-    for key, app in merge(local.generated_app_services, var.app_services) :
-    key => {
-      name                     = app.name
-      os_type                  = app.os_type
-      plan_key                 = app.plan_key
-      application_stack        = app.application_stack
-      health_check_path        = app.health_check_path
-      app_settings             = app.app_settings
-      sticky_app_setting_names = app.sticky_app_setting_names
-      role_assignments         = app.role_assignments
-
-      vnet_integration_subnet_key = app.vnet_integration_enabled ? try(coalesce(app.subnet_key, local.role_subnet_keys.outbound), null) : null
-      vnet_route_all_enabled      = app.vnet_route_all_enabled
-
-      # Explicit tfvars value wins; otherwise public only when there is no private endpoint
-      public_network_access_enabled = (
-        app.public_network_access_enabled != null
-        ? app.public_network_access_enabled
-        : app.private_endpoint == null
-      )
-
-      private_endpoint = app.private_endpoint == null ? null : {
-        name                 = coalesce(app.private_endpoint.name, "pe-${app.name}")
-        subnet_key           = coalesce(app.private_endpoint.subnet_key, local.role_subnet_keys.private, "__missing_private_subnet__")
-        private_dns_zone_key = coalesce(app.private_endpoint.private_dns_zone_key, local.sites_dns_zone_key, "__missing_privatelink_azurewebsites_net_zone__")
-      }
-    }
-  }
-
-
-  # ==================================================
   # LOGIC APPS
   # ==================================================
 
+  logic_app_plans  = var.enable_logic_app_plans ? var.logic_app_plans : {}
+  storage_accounts = var.enable_storage_accounts ? var.storage_accounts : {}
+
   logic_apps = {
-    for key, app in var.logic_apps :
+    for key, app in(var.enable_logic_apps ? var.logic_apps : {}) :
     key => merge(app, {
       vnet_integration_subnet_key = app.vnet_integration_enabled ? try(coalesce(app.subnet_key, local.role_subnet_keys.la), null) : null
 
@@ -169,18 +110,6 @@ locals {
   # A "__missing_*__" key fails at plan with an Invalid index error naming what is missing.
   # ==================================================
 
-  app_service_private_endpoints = {
-    for key, app in local.app_services :
-    "app-${key}" => {
-      name                 = app.private_endpoint.name
-      subnet_key           = app.private_endpoint.subnet_key
-      private_dns_zone_key = app.private_endpoint.private_dns_zone_key
-      resource_id          = module.app_service[key].id
-      subresource_names    = ["sites"]
-    }
-    if app.private_endpoint != null
-  }
-
   logic_app_private_endpoints = {
     for key, app in local.logic_apps :
     "logic-${key}" => {
@@ -194,7 +123,7 @@ locals {
   }
 
   storage_private_endpoints = merge({}, [
-    for sa_key, sa in var.storage_accounts : {
+    for sa_key, sa in local.storage_accounts : {
       for pe_key, pe in sa.private_endpoints :
       "st-${sa_key}-${pe_key}" => {
         name       = coalesce(pe.name, "pe-${sa.name}-${pe.subresource_name}")
@@ -222,7 +151,6 @@ locals {
   }
 
   private_endpoints = merge(
-    local.app_service_private_endpoints,
     local.logic_app_private_endpoints,
     local.storage_private_endpoints,
     local.manual_private_endpoints
